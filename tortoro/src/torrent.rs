@@ -1,23 +1,9 @@
-use anyhow::Result;
-use clap::{Parser, Subcommand};
+use anyhow::Context;
 use serde::de::{self, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use sha1::Digest;
 
 use std::fmt;
-use std::path::PathBuf;
-
-#[derive(Parser, Debug)]
-#[command(author, version, about, long_about=None)]
-pub struct Args {
-    #[command(subcommand)]
-    pub command: Command,
-}
-
-#[derive(Debug, Subcommand)]
-pub enum Command {
-    Decode { value: String },
-    Info { torrent: PathBuf },
-}
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Torrent {
@@ -51,6 +37,15 @@ pub enum Keys {
 pub struct TorrentFile {
     pub length: u64,
     pub path: Vec<String>,
+}
+
+impl Torrent {
+    pub fn info_hash(&self) -> anyhow::Result<[u8; 20]> {
+        let info_encoded = serde_bencode::to_bytes(&self.info).context("reencode info dict")?;
+        let mut hasher = sha1::Sha1::new();
+        hasher.update(&info_encoded);
+        Ok(hasher.finalize().into())
+    }
 }
 
 struct HashesVisitor;
