@@ -1,13 +1,16 @@
 use anyhow::Context;
 use clap::{Parser, Subcommand};
-use futures_util::StreamExt;
+use futures_util::{SinkExt, StreamExt};
 use reqwest::Url;
 use std::{net::SocketAddr, path::PathBuf, str::FromStr};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tortoro::{
-    peer::{Handshake, MessageFramer},
+    peer::{
+        BlockReq, Handshake, Message, MessageFramer,
+        MessageTag::{self, Request},
+    },
     torrent::{Keys, Torrent},
-    tracker::{TrackerRequest, TrackerResponse},
+    tracker::{Peers, TrackerRequest, TrackerResponse},
 };
 #[derive(Debug, Subcommand)]
 pub enum Command {
@@ -37,6 +40,9 @@ pub struct Args {
     #[command(subcommand)]
     pub command: Command,
 }
+
+const BLOCK_SIZE: usize = 1 << 14;
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
@@ -188,8 +194,43 @@ async fn main() -> anyhow::Result<()> {
             );
             println!("Peer ID: {}", hex::encode(&response[48..68]));
             let mut peer = tokio_util::codec::Framed::new(peer, MessageFramer);
-            let msg = peer.next().await.expect("Always sends messages")?;
-            eprintln!("{:#?}", msg.tag);
+            let bitfield = peer.next().await.expect("Always sends messages")?;
+            assert_eq!(bitfield.tag, MessageTag::Bitfield);
+
+            peer.send(Message {
+                tag: tortoro::peer::MessageTag::Interested,
+                payload: Vec::new(),
+            })
+            .await?;
+
+            let unchoke = peer.next().await.expect("Always sends messages")?;
+            assert_eq!(unchoke.tag, MessageTag::Unchoke);
+
+            let pc_hash = t.info.pieces.0[piece];
+            let pc_len = t.info.piece_length as usize;
+            let pc_sz = if piece == t.info.pieces.0.len() - 1 {
+                let last_pc_sz = length % pc_len;
+                last_pc_sz
+            } else {
+                pc_len
+            };
+            // BLOCK_SIZE - 1 is for rounding up, unclear on this still
+            let n_blocks = (pc_sz + (BLOCK_SIZE - 1)) / BLOCK_SIZE;
+
+            for block in 0..n_blocks {
+                let block_len = (pc_sz - block * BLOCK_SIZE).min(BLOCK_SIZE);
+                // let req = BlockReq::new(piece as u32, (block * BLOCK_SIZE) as u32, block_len as u32);
+                peer.send(Message {
+                    tag: MessageTag::Request,
+                    payload: [
+                        piece.to_be_bytes(), //index
+                        (block * BLOCK_SIZE).to_be_bytes(),
+                        block_len.to_be_bytes(),
+                    ]
+                    .concat(),
+                })
+                .await?;
+            }
         }
     };
 
