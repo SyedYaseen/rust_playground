@@ -4,6 +4,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sha1::Digest;
 
 use std::fmt;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Torrent {
@@ -40,6 +41,23 @@ pub struct TorrentFile {
 }
 
 impl Torrent {
+    pub fn read(torr_path: PathBuf) -> anyhow::Result<Self> {
+        let dot_torrent = std::fs::read(torr_path.as_path())?;
+        let t: Torrent = serde_bencode::from_bytes(&dot_torrent)?;
+        Ok(t)
+    }
+
+    pub fn print_tree(&self) {
+        match &self.info.keys {
+            Keys::SingleFile { length } => println!("{}", &self.info.name),
+            Keys::MultiFile { files } => {
+                for f in files.iter() {
+                    println!("{}", f.path.join("/"));
+                }
+            }
+        }
+    }
+
     pub fn info_hash(&self) -> anyhow::Result<[u8; 20]> {
         let info_encoded = serde_bencode::to_bytes(&self.info).context("reencode info dict")?;
         let mut hasher = sha1::Sha1::new();

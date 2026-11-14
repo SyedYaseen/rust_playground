@@ -67,34 +67,41 @@ pub struct Message {
     pub payload: Vec<u8>,
 }
 
-// #[derive(Debug, Clone)]
-// pub struct BlockReq {
-//     index: [u8; 4],
-//     begin: [u8; 4],
-//     size: [u8; 4],
-// }
+#[derive(Debug, Clone)]
+pub struct BlockPayload {
+    pub index: [u8; 4],
+    pub begin: [u8; 4],
+    pub block: Vec<u8>,
+}
 
-// impl BlockReq {
-//     pub fn new(index: u32, begin: u32, size: u32) -> Self {
-//         BlockReq {
-//             index: index.to_be_bytes(),
-//             begin: begin.to_be_bytes(),
-//             size: size.to_be_bytes(),
-//         }
-//     }
+#[derive(Debug, Clone)]
+pub struct BlockReq {
+    index: [u8; 4],
+    begin: [u8; 4],
+    size: [u8; 4],
+}
 
-//     pub fn index(&self) -> u32 {
-//         u32::from_be_bytes(self.index)
-//     }
+impl BlockReq {
+    pub fn new(index: u32, begin: u32, size: u32) -> Self {
+        BlockReq {
+            index: index.to_be_bytes(),
+            begin: begin.to_be_bytes(),
+            size: size.to_be_bytes(),
+        }
+    }
 
-//     pub fn begin(&self) -> u32 {
-//         u32::from_be_bytes(self.begin)
-//     }
+    pub fn index(&self) -> u32 {
+        u32::from_be_bytes(self.index)
+    }
 
-//     pub fn size(&self) -> u32 {
-//         u32::from_be_bytes(self.size)
-//     }
-// }
+    pub fn begin(&self) -> u32 {
+        u32::from_be_bytes(self.begin)
+    }
+
+    pub fn size(&self) -> u32 {
+        u32::from_be_bytes(self.size)
+    }
+}
 
 // encoder
 
@@ -108,6 +115,10 @@ impl Decoder for MessageFramer {
 
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
         loop {
+            if src.len() < 4 {
+                // Not enough data to read length marker.
+                return Ok(None);
+            }
             // Read length marker.
             let mut length_bytes = [0u8; 4];
             length_bytes.copy_from_slice(&src[..4]);
@@ -117,11 +128,6 @@ impl Decoder for MessageFramer {
             if length == 0 {
                 src.advance(4);
                 return self.decode(src);
-            }
-
-            if src.len() < 4 {
-                // Not enough data to read length marker.
-                return Ok(None);
             }
 
             // Check that the length is not too large to avoid a denial of
@@ -165,7 +171,11 @@ impl Decoder for MessageFramer {
             };
 
             // Index 4 is the tag; payload starts at 5 and ends before 4 + length.
-            let payload = src[5..4 + length].to_vec();
+            let payload = if src.len() > 5 {
+                src[5..4 + length].to_vec()
+            } else {
+                Vec::new()
+            };
             // Consume exactly this frame, leaving any following frames buffered.
             src.advance(4 + length);
 
