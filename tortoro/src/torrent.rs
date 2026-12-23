@@ -6,6 +6,8 @@ use sha1::Digest;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use crate::download::{self, Downloaded};
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Torrent {
     pub announce: String,
@@ -52,8 +54,18 @@ impl Torrent {
             Keys::SingleFile { length } => println!("{}", &self.info.name),
             Keys::MultiFile { files } => {
                 for f in files.iter() {
-                    println!("{}", f.path.join("/"));
+                    println!("{}", f.path.join(std::path::MAIN_SEPARATOR_STR));
                 }
+            }
+        }
+    }
+
+    pub fn length(&self) -> usize {
+        match &self.info.keys {
+            Keys::SingleFile { length } => *length,
+            Keys::MultiFile { files } => {
+                let l: u64 = files.iter().map(|f| f.length).sum();
+                l as usize
             }
         }
     }
@@ -63,6 +75,10 @@ impl Torrent {
         let mut hasher = sha1::Sha1::new();
         hasher.update(&info_encoded);
         Ok(hasher.finalize().into())
+    }
+
+    pub async fn download_all(t: &Torrent) -> anyhow::Result<Downloaded> {
+        download::all(&t).await
     }
 }
 

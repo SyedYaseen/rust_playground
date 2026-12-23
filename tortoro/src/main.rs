@@ -6,6 +6,7 @@ use sha1::{Digest, Sha1};
 use std::path::PathBuf;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tortoro::{
+    download,
     peer::{
         BlockPayload, BlockReq, Handshake, Message, MessageFramer,
         MessageTag::{self},
@@ -13,6 +14,14 @@ use tortoro::{
     torrent::{Keys, Torrent},
     tracker::{TrackerRequest, TrackerResponse},
 };
+
+#[derive(Parser, Debug)]
+#[command(author, version, about, long_about=None)]
+pub struct Args {
+    #[command(subcommand)]
+    pub command: Command,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Command {
     DownloadPiece {
@@ -20,12 +29,6 @@ pub enum Command {
         output: PathBuf,
         torrent: PathBuf,
     },
-}
-#[derive(Parser, Debug)]
-#[command(author, version, about, long_about=None)]
-pub struct Args {
-    #[command(subcommand)]
-    pub command: Command,
 }
 
 const BLOCK_SIZE: usize = 1 << 14;
@@ -36,40 +39,8 @@ async fn main() -> anyhow::Result<()> {
     match args.command {
         Command::DownloadPiece { output, torrent } => {
             let t: Torrent = Torrent::read(torrent)?;
-            let info_hash = t.info_hash()?;
-
             t.print_tree();
-
-            let length = match t.info.keys {
-                Keys::SingleFile { length } => length,
-                Keys::MultiFile { files } => {
-                    let mut l = 0;
-                    for f in files {
-                        l += f.length;
-                    }
-                    l as usize
-                }
-            };
-
-            let tracker_req = TrackerRequest {
-                info_hash: info_hash,
-                peer_id: String::from("00112233445566778899"),
-                port: 6881,
-                uploaded: 0,
-                downloaded: 0,
-                left: length,
-                compact: 1,
-            };
-
-            let mut tracker_url = Url::parse(&t.announce)?;
-            let query_params = tracker_req
-                .to_query_string()
-                .context("encode tracker query")?;
-            tracker_url.set_query(Some(&query_params));
-            let res = reqwest::get(tracker_url).await?;
-            let body = res.bytes().await?;
-            let tracker_resp: TrackerResponse =
-                serde_bencode::from_bytes(&body).context("decode tracker response")?;
+            Torrent::download_all(&t).await;
 
             // let peer_addr = &tracker_resp.peers.0[0];
             // let mut peer = tokio::net::TcpStream::connect(peer_addr).await?;

@@ -3,10 +3,14 @@ use std::{
     net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4},
 };
 
+use anyhow::Context;
+use reqwest::Url;
 use serde::{
     Deserialize, Deserializer, Serialize, Serializer,
     de::{self, SeqAccess, Visitor},
 };
+
+use crate::torrent::Torrent;
 
 /// Parameters for an HTTP tracker announce request.
 ///
@@ -70,10 +74,37 @@ pub struct TrackerResponse {
     pub interval: u64,
 
     /// Peers, supplied as compact bytes or a list of dictionaries.
+    #[serde(default)]
     pub peers: Peers,
 }
 
-#[derive(Debug, Clone)]
+impl TrackerResponse {
+    pub async fn get_peer_info_from_tracker(t: &Torrent) -> anyhow::Result<Self> {
+        let info_hash = t.info_hash()?;
+        let length = t.length();
+
+        let tracker_req = TrackerRequest {
+            info_hash: info_hash,
+            peer_id: String::from("00112233445566778899"),
+            port: 6881,
+            uploaded: 0,
+            downloaded: 0,
+            left: length,
+            compact: 1,
+        };
+
+        let mut tracker_url = Url::parse(&t.announce)?;
+        let query_params = tracker_req
+            .to_query_string()
+            .context("encode tracker query")?;
+        tracker_url.set_query(Some(&query_params));
+        let res = reqwest::get(tracker_url).await?;
+        let body = res.bytes().await?;
+        serde_bencode::from_bytes(&body).context("decode tracker response")
+    }
+}
+
+#[derive(Debug, Clone, Default)]
 pub struct Peers(pub Vec<SocketAddr>);
 
 struct PeersVisitor;
