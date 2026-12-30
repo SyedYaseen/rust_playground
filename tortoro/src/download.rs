@@ -2,15 +2,23 @@ use crate::{
     torrent::{Torrent, TorrentFile},
     tracker::TrackerResponse,
 };
+use std::net::SocketAddrV4;
 
 pub async fn all(t: &Torrent) -> anyhow::Result<Downloaded> {
     let tracker_resp = TrackerResponse::get_peer_info_from_tracker(t).await?;
     println!("Tracjer resp:   {:#?}", tracker_resp);
+
+    
+    
     Ok(Downloaded {
         bytes: Vec::new(),
         files: Vec::new(),
     })
 }
+
+pub async fn download_piece(peers: &[SocketAddrV4], piece_sz: usize, piece_hash: [u8; 20]) {}
+
+pub async fn download_block(peer: &SocketAddrV4, block_i: usize, block_sz: usize) {}
 
 // Contains the raw blob
 pub struct Downloaded {

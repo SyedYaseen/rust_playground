@@ -1,5 +1,95 @@
 use bytes::{Buf, BufMut, BytesMut};
-use tokio_util::codec::{Decoder, Encoder};
+use futures_util::{SinkExt, StreamExt};
+use std::net::SocketAddrV4;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+};
+use tokio_util::codec::{Decoder, Encoder, Framed};
+
+use crate::peer::MessageTag::Bitfield;
+
+pub struct Peer {
+    pub addr: SocketAddrV4,
+    pub stream: Framed<TcpStream, MessageFramer>,
+    pub bitfield: Bitfield,
+}
+
+const BLOCK_SIZE: usize = 1 << 14;
+
+impl Peer {
+    pub async fn new(peer_addr: SocketAddrV4, info_hash: [u8; 20]) -> anyhow::Result<Peer> {
+        let mut peer_stream = tokio::net::TcpStream::connect(peer_addr).await?;
+
+        let handshake = Handshake::new(info_hash, *b"00112233445566778899");
+        let request = handshake.into_bytes();
+        peer_stream.write_all(&request).await?;
+        // .context("send handshake")?;
+
+        let mut response = [0u8; 68];
+        peer_stream.read_exact(&mut response).await?;
+        // .context("read handshake")?;
+        anyhow::ensure!(
+            response[0] == 19 && &response[1..20] == b"BitTorrent protocol",
+            "invalid peer handshake protocol"
+        );
+        anyhow::ensure!(
+            response[28..48] == info_hash,
+            "peer handshake info hash does not match torrent"
+        );
+
+        println!("Peer ID: {}", hex::encode(&response[48..68]));
+        let mut peer = tokio_util::codec::Framed::new(peer_stream, MessageFramer);
+        let bitfield = peer.next().await.expect("Always sends messages")?;
+        assert_eq!(bitfield.tag, MessageTag::Bitfield);
+        Ok(Peer {
+            addr: peer_addr,
+            stream: peer,
+            bitfield: Bitfield::from_payload(bitfield.payload),
+        })
+    }
+
+    pub async fn download(
+        &mut self,
+        piece_i: usize,
+        block_i: usize,
+        block_sz: usize,
+    ) -> anyhow::Result<Vec<u8>> {
+        let req = BlockReq::new(
+            piece_i as u32,
+            (block_i * BLOCK_SIZE) as u32,
+            block_sz as u32,
+        );
+
+        self.stream
+            .send(Message {
+                tag: MessageTag::Request,
+                payload: [
+                    req.index().to_be_bytes(), //index
+                    req.begin().to_be_bytes(),
+                    req.size().to_be_bytes(),
+                ]
+                .concat(),
+            })
+            .await?;
+
+        let piece = self
+            .stream
+            .next()
+            .await
+            .ok_or_else(|| anyhow::anyhow!("peer disconnected before sending a piece"))??;
+
+        anyhow::ensure!(piece.tag == MessageTag::Piece);
+
+        let piece_payload = BlockPayload {
+            index: piece.payload[0..4].try_into()?,
+            begin: piece.payload[4..8].try_into()?,
+            block: piece.payload[8..].to_vec(),
+        };
+
+        Ok(piece_payload.block)
+    }
+}
 
 /// Fields of the 68-byte BitTorrent peer handshake, in wire order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,30 +193,48 @@ impl BlockReq {
     }
 }
 
-// encoder
+// Message framing
+//
+// TCP delivers a stream of bytes, not messages, so every message is framed:
+//
+//   | length (4 bytes, big-endian) | tag (1 byte) | payload (length - 1 bytes) |
+//
+// `length` counts the tag and payload, but not its own 4 bytes.
+// A length of 0 is a keepalive: no tag, no payload.
+// `Framed` owns the buffers and the socket; `MessageFramer` only converts
+// between bytes and `Message`.
 
 pub struct MessageFramer;
 
+/// Largest `length` accepted or sent (64 KiB).
 const MAX: usize = 1 << 16;
+
+// Decoder: bytes -> Message (runs on `stream.next()`).
 
 impl Decoder for MessageFramer {
     type Item = Message;
     type Error = std::io::Error;
 
+    /// `src` holds the bytes received and not yet used.
+    ///
+    /// - `Ok(Some(msg))`: one whole frame was removed from `src`
+    /// - `Ok(None)`: incomplete; `Framed` reads more and calls again
+    /// - `Err(_)`: invalid data
     fn decode(&mut self, src: &mut BytesMut) -> Result<Option<Self::Item>, Self::Error> {
         loop {
             if src.len() < 4 {
                 // Not enough data to read length marker.
                 return Ok(None);
             }
-            // Read length marker.
+            // Read the length without consuming it: if the frame is incomplete,
+            // the next call has to start from the length again.
             let mut length_bytes = [0u8; 4];
             length_bytes.copy_from_slice(&src[..4]);
             let length = u32::from_be_bytes(length_bytes) as usize;
 
             // Keepalives contain only a zero length prefix, with no tag or payload.
             if length == 0 {
-                src.advance(4);
+                src.advance(4); // drop it and try the next frame
                 return self.decode(src);
             }
 
@@ -153,6 +261,7 @@ impl Decoder for MessageFramer {
 
             // The four-byte prefix counts the tag and payload, but not itself.
             let tag = match src[4] {
+                // byte 4 follows the length at bytes 0..4
                 0 => MessageTag::Choke,
                 1 => MessageTag::Unchoke,
                 2 => MessageTag::Interested,
@@ -176,6 +285,7 @@ impl Decoder for MessageFramer {
             } else {
                 Vec::new()
             };
+            // `advance` discards bytes from the front of `src`.
             // Consume exactly this frame, leaving any following frames buffered.
             src.advance(4 + length);
 
@@ -184,10 +294,13 @@ impl Decoder for MessageFramer {
     }
 }
 
-//Encoder
+// Encoder: Message -> bytes (runs on `stream.send(msg)`).
 impl Encoder<Message> for MessageFramer {
     type Error = std::io::Error;
 
+    /// `dst` is the outgoing buffer: what is appended here gets sent when
+    /// `Framed` flushes it (`send` does that). It may already hold unsent
+    /// frames, so only append.
     fn encode(&mut self, item: Message, dst: &mut BytesMut) -> Result<(), Self::Error> {
         // Don't send a string if it is longer than the other end will
         // accept.
@@ -202,10 +315,10 @@ impl Encoder<Message> for MessageFramer {
         // The cast to u32 cannot overflow due to the length check above.
         let len_slice = u32::to_be_bytes((item.payload.len() + 1) as u32);
 
-        // Reserve space in the buffer.
+        // Reserve space for length + tag + payload (avoids reallocating).
         dst.reserve(4 + item.payload.len() + 1);
 
-        // Write the length and string to the buffer.
+        // Append in wire order: length, tag, payload.
         dst.extend_from_slice(&len_slice);
         dst.put_u8(item.tag as u8);
         dst.extend_from_slice(&item.payload[..]);

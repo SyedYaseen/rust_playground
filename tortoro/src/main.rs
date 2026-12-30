@@ -1,19 +1,6 @@
-use anyhow::Context;
-use clap::{Parser, Subcommand};
-use futures_util::{SinkExt, StreamExt};
-use reqwest::Url;
-use sha1::{Digest, Sha1};
+5use clap::{Parser, Subcommand};
 use std::path::PathBuf;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tortoro::{
-    download,
-    peer::{
-        BlockPayload, BlockReq, Handshake, Message, MessageFramer,
-        MessageTag::{self},
-    },
-    torrent::{Keys, Torrent},
-    tracker::{TrackerRequest, TrackerResponse},
-};
+use tortoro::torrent::Torrent;
 
 #[derive(Parser, Debug)]
 #[command(author, version, about, long_about=None)]
@@ -31,8 +18,6 @@ pub enum Command {
     },
 }
 
-const BLOCK_SIZE: usize = 1 << 14;
-
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let args = Args::parse();
@@ -43,28 +28,8 @@ async fn main() -> anyhow::Result<()> {
             Torrent::download_all(&t).await;
 
             // let peer_addr = &tracker_resp.peers.0[0];
-            // let mut peer = tokio::net::TcpStream::connect(peer_addr).await?;
 
-            // let handshake = Handshake::new(info_hash, *b"00112233445566778899");
-            // let request = handshake.into_bytes();
-            // peer.write_all(&request).await.context("send handshake")?;
-
-            // let mut response = [0u8; 68];
-            // peer.read_exact(&mut response)
-            //     .await
-            //     .context("read handshake")?;
-            // anyhow::ensure!(
-            //     response[0] == 19 && &response[1..20] == b"BitTorrent protocol",
-            //     "invalid peer handshake protocol"
-            // );
-            // anyhow::ensure!(
-            //     response[28..48] == info_hash,
-            //     "peer handshake info hash does not match torrent"
-            // );
-            // println!("Peer ID: {}", hex::encode(&response[48..68]));
-            // let mut peer = tokio_util::codec::Framed::new(peer, MessageFramer);
-            // let bitfield = peer.next().await.expect("Always sends messages")?;
-            // assert_eq!(bitfield.tag, MessageTag::Bitfield);
+            // Moved tcp connection to peer.rs
 
             // peer.send(Message {
             //     tag: tortoro::peer::MessageTag::Interested,
@@ -92,30 +57,7 @@ async fn main() -> anyhow::Result<()> {
 
             // for block in 0..n_blocks {
             //     let block_len = (pc_sz - block * BLOCK_SIZE).min(BLOCK_SIZE);
-            //     let req =
-            //         BlockReq::new(piece as u32, (block * BLOCK_SIZE) as u32, block_len as u32);
-            //     peer.send(Message {
-            //         tag: MessageTag::Request,
-            //         payload: [
-            //             req.index().to_be_bytes(), //index
-            //             req.begin().to_be_bytes(),
-            //             req.size().to_be_bytes(),
-            //         ]
-            //         .concat(),
-            //     })
-            //     .await?;
-
-            //     let piece = peer
-            //         .next()
-            //         .await
-            //         .ok_or_else(|| anyhow::anyhow!("peer disconnected before sending a piece"))??;
-
-            //     assert_eq!(piece.tag, MessageTag::Piece);
-            //     let piece_payload = BlockPayload {
-            //         index: piece.payload[0..4].try_into()?,
-            //         begin: piece.payload[4..8].try_into()?,
-            //         block: piece.payload[8..].to_vec(),
-            //     };
+            // //moved to peer.rs download section
 
             //     all_blocks.extend(piece_payload.block);
             // }
