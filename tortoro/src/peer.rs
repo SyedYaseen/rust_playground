@@ -7,12 +7,43 @@ use tokio::{
 };
 use tokio_util::codec::{Decoder, Encoder, Framed};
 
-use crate::peer::MessageTag::Bitfield;
-
 pub struct Peer {
     pub addr: SocketAddrV4,
     pub stream: Framed<TcpStream, MessageFramer>,
     pub bitfield: Bitfield,
+}
+
+pub struct Bitfield {
+    pub payload: Vec<u8>,
+}
+
+impl Bitfield {
+    fn has_piece(&self, pc_idx: usize) -> bool {
+        let byte_idx = pc_idx / 8;
+        let bit_idx = pc_idx % 8;
+        let byte = self.payload[byte_idx];
+
+        (byte & 1_u8.rotate_right((bit_idx + 1) as u32)) != 0
+    }
+
+    fn pieces(&self) -> impl Iterator<Item = usize> {
+        self.payload.iter().enumerate().flat_map(|(byte_i, byte)| {
+            let mut mask = 1_u8.rotate_right(1);
+            (0..u8::BITS).filter_map(move |bit_i| {
+                let piece_i = byte_i * u8::BITS as usize + bit_i as usize;
+                mask = mask >> 1;
+                if byte & mask != 0 {
+                    Some(piece_i)
+                } else {
+                    None
+                }
+            })
+        })
+    }
+
+    fn from_payload(payload: Vec<u8>) -> Bitfield {
+        Self { payload }
+    }
 }
 
 const BLOCK_SIZE: usize = 1 << 14;
@@ -55,6 +86,7 @@ impl Peer {
         block_i: usize,
         block_sz: usize,
     ) -> anyhow::Result<Vec<u8>> {
+        anyhow::ensure!(self.bitfield.has_piece(piece_i));
         let req = BlockReq::new(
             piece_i as u32,
             (block_i * BLOCK_SIZE) as u32,

@@ -1,4 +1,4 @@
-5use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 use tortoro::torrent::Torrent;
 
